@@ -4,6 +4,7 @@ venv/
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
+.pytest_cache/
 .vscode/
 Thumbs.db
 .DS_Store
@@ -14,3 +15,5 @@ data/*
 
 # generated arrays
 *.npy
+# panoramas written by main.py
+output/
