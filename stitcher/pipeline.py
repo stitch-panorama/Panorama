@@ -10,6 +10,7 @@ from stitcher.chain import chain_homographies
 from stitcher.warp import canvas_bounds_n, warp_all
 from stitcher.blend import compensate_chain, feather_blend_n
 from stitcher.cylinder import cylindrical_warp, estimate_focal_from_pairs
+from stitcher.crop import largest_valid_rectangle
 
 
 @dataclass
@@ -72,7 +73,7 @@ def _canvas_ok(images, ref_to):
     return bounds
 
 
-def stitch(images, ratio=0.7, thresh=3.0, max_width=1200, projection="auto", focal_ratio=None):
+def stitch(images, ratio=0.7, thresh=3.0, max_width=1200, projection="auto", focal_ratio=None, crop = True):
     """projection: 'planar', 'cylindrical', or 'auto' (planar unless it is badly stretched).
     focal_ratio: focal length as a multiple of the image width; estimated if None."""
     t0 = time.time()
@@ -110,6 +111,13 @@ def stitch(images, ratio=0.7, thresh=3.0, max_width=1200, projection="auto", foc
     canvases = [c for c, _ in layers]
     masks = [m for _, m in layers]
     pano = feather_blend_n(compensate_chain(canvases, masks, ref), masks)
+    if crop:
+        valid = np.any(np.stack(masks), axis=0).astype(np.uint8)
+        valid = cv2.erode(valid, np.ones((5, 5), np.uint8)).astype(bool)
+        x0, y0, x1, y1 = largest_valid_rectangle(valid)
+        if (x1 - x0) * (y1 - y0) >= 0.4 * valid.size:     # only crop if most of the canvas survives
+            pano = pano[y0:y1, x0:x1]
+            stats["cropped"] = True
     stats["canvas"] = (bounds[2], bounds[3])
     stats["runtime_s"] = round(time.time() - t0, 2)
     return StitchResult(pano, True, "ok", stats)
