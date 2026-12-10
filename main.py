@@ -25,6 +25,7 @@ import numpy as np
 
 from stitcher.features import detect_and_describe, match_ratio_test
 from stitcher.homography import apply_homography, ransac_homography
+from stitcher.crop import largest_valid_rectangle
 from stitcher.pipeline import _shrink, align_images, stitch
 from stitcher.warp import warp_to_canvas
 
@@ -97,25 +98,6 @@ def empty_mask(pano):
     return np.isin(labels, edge)
 
 
-def largest_rectangle(valid):
-    """Largest axis-aligned rectangle of True pixels: (x, y, w, h).
-    Row-by-row 'largest rectangle in a histogram' with a stack."""
-    h, w = valid.shape
-    heights = np.zeros(w, int)
-    best = (0, 0, 0, 0, 0)                            # area, x, y, w, h
-    for y in range(h):
-        heights = np.where(valid[y], heights + 1, 0)
-        stack = []                                    # (start column, height)
-        for x, hx in enumerate(heights.tolist() + [0]):
-            start = x
-            while stack and stack[-1][1] >= hx:
-                start, hs = stack.pop()
-                if hs * (x - start) > best[0]:
-                    best = (hs * (x - start), start, y - hs + 1, x - start, hs)
-            stack.append((start, hx))
-    return best[1:]
-
-
 def save(res, name):
     print(f"  stitch: {'ok' if res.ok else 'FAILED - ' + res.message}",
           {k: v for k, v in res.stats.items() if k != "pairs"})
@@ -136,7 +118,11 @@ def save(res, name):
         cv2.imwrite(base + "_filled" + ext, filled)
         print(f"  saved {base}_filled{ext}  (border filled in: invented, not real image data)")
     if args.crop:
-        x, y, w, h = largest_rectangle(~empty)
+        # largest_valid_rectangle works on a 4x coarser grid and can overshoot by up to 3px,
+        # so shrink the valid area by 4px first
+        valid = cv2.erode((~empty).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+        x0, y0, x1, y1 = largest_valid_rectangle(valid)
+        x, y, w, h = x0, y0, x1 - x0, y1 - y0
         H, W = empty.shape
         cv2.imwrite(base + "_cropped" + ext, res.panorama[y:y + h, x:x + w])
         print(f"  saved {base}_cropped{ext}  ({w}x{h}, keeps {w * h / (W * H):.0%} of the canvas)")
@@ -191,7 +177,7 @@ def stitch_own(paths):
     images = [_shrink(read(p), 1200) for p in paths]   # same size the pipeline works at
     checks = [check_pair_no_truth(images[k], images[k + 1], k + 1) for k in range(len(images) - 1)]
     print()
-    res = stitch(images, args.ratio, args.thresh)
+    res = stitch(images, args.ratio, args.thresh, crop=False)
     save(res, "panorama.jpg")
     print(f"\n== summary (no answer key: PASS = our homography matches OpenCV's within {args.tol:g}px)")
     for k, ok in enumerate(checks, 1):
@@ -221,7 +207,7 @@ def check_pair(folder):
     err, err_cv = corner_error(H, H_true, c.shape), corner_error(H_cv, H_true, c.shape)
     print(f"  {len(idx)} matches, {int(mask.sum())} inliers, {iters} RANSAC iterations")
     print(f"  corner error: ours {err:.2f}px, OpenCV {err_cv:.2f}px")
-    save(stitch([c, d], args.ratio, args.thresh), "pair.jpg")
+    save(stitch([c, d], args.ratio, args.thresh, crop=False), "pair.jpg")
     return err < args.tol
 
 
@@ -242,7 +228,7 @@ def check_views(folder):
     errs = [corner_error(ref_to[k], truth[k], views[ref].shape) for k in range(len(views))]
     print(f"  reference view {ref}; corner error per view (px):",
           " ".join(f"{e:.2f}" for e in errs))
-    save(stitch(views, args.ratio, args.thresh), f"{name}.jpg")
+    save(stitch(views, args.ratio, args.thresh, crop=False), f"{name}.jpg")
     return max(errs) < args.tol
 
 

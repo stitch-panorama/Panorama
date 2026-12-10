@@ -113,7 +113,8 @@ def stitch(images, ratio=0.7, thresh=3.0, max_width=1200, projection="auto", foc
     pano = feather_blend_n(compensate_chain(canvases, masks, ref), masks)
     if crop:
         valid = np.any(np.stack(masks), axis=0).astype(np.uint8)
-        valid = cv2.erode(valid, np.ones((5, 5), np.uint8)).astype(bool)
+        # largest_valid_rectangle works on a 4x coarser grid and can overshoot by up to 3px
+        valid = cv2.erode(valid, np.ones((9, 9), np.uint8)).astype(bool)
         x0, y0, x1, y1 = largest_valid_rectangle(valid)
         if (x1 - x0) * (y1 - y0) >= 0.4 * valid.size:     # only crop if most of the canvas survives
             pano = pano[y0:y1, x0:x1]

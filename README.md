@@ -1,10 +1,12 @@
 # Panorama Stitcher
 
 A panorama stitching application built for COMP 493 (Computer Vision), Kathmandu University.
-Feature matching with SIFT, a from-scratch homography (DLT) and RANSAC, warping and blending.
+Feature matching with SIFT (or ORB) from OpenCV; homography (DLT), RANSAC, chaining, cylindrical
+projection, warping, blending and cropping written from scratch. No machine-learning model is used.
 
 ## Pipeline
-SIFT keypoints -> ratio-test matching -> RANSAC homography -> chaining -> warping -> gain compensation -> feather blending
+SIFT keypoints -> ratio-test matching -> RANSAC homography -> chaining -> (cylindrical projection
+for wide scenes) -> warping -> gain compensation -> feather blending -> crop to the largest clean rectangle
 
 ## Status
 - [x] Feature matching
@@ -13,7 +15,10 @@ SIFT keypoints -> ratio-test matching -> RANSAC homography -> chaining -> warpin
 - [x] Warping and canvas
 - [x] Blending (feathering + gain compensation)
 - [x] Multi-image stitching (homographies chained to the middle image)
-- [x] Command-line interface and evaluation (`main.py`, `prepare_data.py`)
+- [x] Cylindrical projection for wide panoramas (chosen automatically, focal length estimated)
+- [x] Automatic crop to the largest rectangle without black borders
+- [x] Evaluation: synthetic data with known answers, HPatches, real photos against OpenCV's Stitcher
+- [x] Command-line interface (`main.py`, `prepare_data.py`) and web app (`stitcher/web_app.py`)
 
 ## Setup
 ```
@@ -28,14 +33,24 @@ python -m pytest -v                          # 1. unit tests
 python prepare_data.py path\to\photo.jpg     # 2. make test data with a known answer
 python main.py                               # 3. stitch it and measure the error
 python main.py --folder path\to\photos       # 4. stitch your own photos
+python -m stitcher.web_app                   # 5. web app: upload photos in the browser
 ```
+
+## Web app
+```
+python -m stitcher.web_app
+```
+Open http://127.0.0.1:7860, upload two or more overlapping photos (named so they sort
+left to right, e.g. 1.jpg, 2.jpg, ...), adjust the sliders if needed and press Submit.
+The panorama and the matches/inliers per pair are shown. Stop it with Ctrl+C.
+`deploy/` has the files for hosting the same app on Hugging Face Spaces.
 
 ## Usage
 
 ### 1. Unit tests: `python -m pytest -v`
 Tests in `tests/` check each part of the math on small arrays where the answer is known:
-homography from 4 points, RANSAC rejecting outliers, chaining, canvas size, blend weights
-and exposure (gain) compensation. They need no images.
+homography from 4 points, RANSAC rejecting outliers, chaining, canvas size, blend weights,
+exposure (gain) compensation, cylindrical projection and cropping. They need no images.
 
 ### 2. Make test data: `python prepare_data.py photo.jpg`
 Takes one sharp, detailed photo (jpg, png or avif; 1200px wide or more works best) and
@@ -95,7 +110,7 @@ and does not produce a panorama.
 | Option | Effect |
 |---|---|
 | `--fill` | also save each panorama with the black borders filled in (`cv2.inpaint`); the filled pixels are invented, not real image data |
-| `--crop` | also save each panorama cropped to the largest rectangle with no black border |
+| `--crop` | also save each panorama cropped to the largest rectangle with no black border (`main.py` saves the raw, uncropped panorama by default; the web app crops automatically) |
 | `--ratio 0.7` | Lowe ratio threshold for matching |
 | `--thresh 3.0` | RANSAC inlier threshold in pixels |
 | `--tol 2.0` | largest error in pixels that counts as PASS |
@@ -114,13 +129,17 @@ Everything is written to `output/` (not tracked by git):
 
 ## Project layout
 ```
-stitcher/       the stitching code: features, homography (DLT + RANSAC), chain, warp, blend, pipeline
+stitcher/       the stitching code: features, homography (DLT + RANSAC), chain, cylinder,
+                warp, blend, crop, pipeline, and web_app (the Gradio UI)
 tests/          unit tests (pytest)
 main.py         runs the stitcher and checks the results
 prepare_data.py makes test data with a known answer from one photo
-tools/          make_pair.py and make_views.py (used by prepare_data.py), convert_avif.py
+tools/          make_pair.py and make_views.py (used by prepare_data.py), make_views_from_sphere.py
+                (pinhole views from a 360 photo), convert_avif.py
 experiments/    research scripts behind the results below and the report figures
 results/        saved figures and CSV results from the experiments
+deploy/         files for hosting the web app on Hugging Face Spaces
+docs/           notes
 data/           photos and generated test data (not tracked by git)
 ```
 
@@ -129,9 +148,12 @@ The experiment scripts run as modules from the project folder, for example
 `chain_synthetic` takes a view folder: `python -m experiments.chain_synthetic data/synthetic/views5`.
 They write into `results/`, replacing the saved figures.
 
-## Results so far
+## Results
+
+### RANSAC against least squares (synthetic pair)
 Corner error (pixels) against the known true homography, by Lowe ratio threshold
-(`experiments/ransac_synthetic.py`):
+(`experiments/ransac_synthetic.py`). Least squares on all matches is ruined by wrong
+matches; RANSAC is not, and ours matches OpenCV's.
 
 | Ratio | Least squares, all matches | Our RANSAC | OpenCV RANSAC |
 |---|---|---|---|
@@ -140,6 +162,50 @@ Corner error (pixels) against the known true homography, by Lowe ratio threshold
 | 0.8 | 989.76 | 0.08 | 0.09 |
 | 0.9 | 860.10 | 0.07 | 0.05 |
 
+### HPatches benchmark
+290 image pairs from the 58 held-out (odd-numbered) sequences, default settings (SIFT,
+ratio 0.7, RANSAC threshold 3px; `results/hpatches/test_default.csv`). Share of pairs
+whose corner error is within 1, 3 and 5px, and the median error:
+
+| Scenes | Method | ≤1px | ≤3px | ≤5px | Median |
+|---|---|---|---|---|---|
+| Illumination changes | ours | 54% | 79% | 86% | 0.82px |
+| | OpenCV RANSAC | 54% | 84% | 86% | 0.88px |
+| | least squares | 1% | 4% | 7% | 46.2px |
+| Viewpoint changes | ours | 32% | 57% | 69% | 2.28px |
+| | OpenCV RANSAC | 35% | 55% | 65% | 2.24px |
+| | least squares | 2% | 7% | 10% | 152.4px |
+| All | ours | 43% | 68% | 77% | 1.49px |
+| | OpenCV RANSAC | 44% | 69% | 75% | 1.37px |
+| | least squares | 2% | 6% | 9% | 79.8px |
+
+Curves: `results/hpatches_accuracy_curves.png`. Settings were tuned on the other 58
+(even-numbered) sequences (`results/hpatches/sweep_*.csv`; SIFT beat ORB at every ratio).
+The best tuned setting, ratio 0.8 with a 5px threshold, raised the share within 5px on the
+held-out pairs from 77% to 81% (`test_sift_r0.8_t5.csv`). The apps still use 0.7 / 3px.
+
+### Multi-image stitching (synthetic views)
+With 5 and 9 views every view was placed within 2px of its true position, most within
+0.6px, on two different test photos. The error grows towards the ends of the chain, because
+each step adds a little (`python main.py`, `results/stitch_views_5views.jpg`,
+`results/stitch_views9_9views.jpg`).
+
+### Real photos and wide scenes
+- `results/real_boat_ours.jpg` / `results/real_boat_opencv.jpg`: real photos stitched by
+  this pipeline and by OpenCV's `cv2.Stitcher` (`experiments/stitch_folder.py`)
+- `results/sphere_swayambhu_sphere_auto.jpg`: six 60°-wide views, 30° apart (210° in total),
+  rendered from a 360° photo so the true camera rotations and focal length are known;
+  stitched with the projection on auto (flat unless badly stretched, otherwise cylindrical)
+  (`tools/make_views_from_sphere.py`, `experiments/sphere_check.py`)
+- `results/blend_*_gain0.75.jpg`: average vs feather vs feather with gain compensation,
+  with one image darkened to 75%
+
 ## Credits
-Test image: <photographer, source URL, license>
+- Swayambhu 360° photo: "Swayambhunath Area 01 360.jpg" by Acharya Bipin, CC BY-SA 4.0,
+  https://commons.wikimedia.org/wiki/File:Swayambhunath_Area_01_360.jpg. Derived images are also CC BY-SA 4.0.
+- Synthetic test photo (Durbar Square, in `results/blend_*`, `pipeline_*`, `stitch_views*`, `matches_synthetic`): <photographer, source URL, license>
+- Boat and cabinet photos: <photographer or "taken by the team">
+- HPatches: V. Balntas, K. Lenc, A. Vedaldi, K. Mikolajczyk, "HPatches: A benchmark and
+  evaluation of handcrafted and learned local descriptors", CVPR 2017.
+
 Team: Swarnim Bajracharya, Kshitiz Khanal
